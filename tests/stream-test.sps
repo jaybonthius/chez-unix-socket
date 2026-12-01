@@ -65,19 +65,22 @@
 (define getuid (begin (load-shared-object #f) (foreign-procedure "getuid" () unsigned-32)))
 (define getgid (foreign-procedure "getgid" () unsigned-32))
 
+(define (credentials->list c)
+  (list (unix-credentials-pid c) (unix-credentials-uid c) (unix-credentials-gid c)))
+
 (test "peer credentials give this process's id, user and group at both ends of a connection and of a pair; a listener has no peer"
   (let* ([path (in-folder "credentials")] [server (unix-listen path)] [client (unix-connect path)]
          [served (unix-socket-accept server)])
     (check-equal? (list (get-process-id) (getuid) (getgid))
-      (call-with-values (lambda () (unix-socket-peer-credentials served)) list))
+      (credentials->list (unix-socket-peer-credentials served)))
     (check-equal? (list (get-process-id) (getuid) (getgid))
-      (call-with-values (lambda () (unix-socket-peer-credentials client)) list))
+      (credentials->list (unix-socket-peer-credentials client)))
     (check-equal? 'enotconn (errno-raised (unix-socket-peer-credentials server)))
     (for-each unix-socket-close! (list client served server))
     (delete-file path))
   (let-values ([(a b) (unix-socket-pair (unix-socket-type seqpacket))])
     (check-equal? (list (get-process-id) (getuid) (getgid))
-      (call-with-values (lambda () (unix-socket-peer-credentials b)) list))
+      (credentials->list (unix-socket-peer-credentials b)))
     (unix-socket-close! a)
     (unix-socket-close! b)))
 
@@ -155,7 +158,7 @@
   (let-values ([(a b) (unix-socket-pair (unix-socket-type stream))])
     (let ([out (unix-socket-output-port a)])
       (unix-socket-close! a)
-      (check-equal? #f (unix-socket-wait b 0.05))
+      (check-equal? #f (unix-socket-wait-input b 0.05))
       (put-bytevector out (bytevector 7))
       (flush-output-port out)
       (check-equal? (bytevector 7) (unix-socket-receive b 10))
@@ -210,6 +213,20 @@
     (unix-socket-close! a)
     (unix-socket-close! b)))
 
+(test "unix-socket-shutdown! wakes a thread blocked in a send to a peer that reads nothing"
+  (let-values ([(a b) (unix-socket-pair (unix-socket-type stream))])
+    (let* ([result #f]
+           [sender (fork-thread
+                     (lambda ()
+                       (set! result (errno-raised (unix-socket-send a (make-bytevector (* 8 1024 1024) 1))))))])
+      (pause)
+      (check-equal? #f result)
+      (unix-socket-shutdown! a)
+      (thread-join sender)
+      (check-equal? 'epipe result))
+    (unix-socket-close! a)
+    (unix-socket-close! b)))
+
 (test "threads blocked in accept, a port read, a receive and a wait do not hold up a collection"
   (let* ([path (in-folder "collect")] [server (unix-listen path)])
     (let-values ([(a b) (unix-socket-pair (unix-socket-type stream))]
@@ -217,7 +234,7 @@
       (let ([blocked (list (fork-thread (lambda () (errno-raised (unix-socket-accept server))))
                            (fork-thread (lambda () (let ([in (unix-socket-input-port a)]) (get-u8 in) (close-port in))))
                            (fork-thread (lambda () (unix-socket-receive b 10)))
-                           (fork-thread (lambda () (unix-socket-wait x #f))))])
+                           (fork-thread (lambda () (unix-socket-wait-input x #f))))])
         (pause)
         (check (< (elapsed (lambda () (collect-rendezvous) (collect-rendezvous))) 0.5))
         (unix-socket-shutdown! server)
@@ -229,19 +246,31 @@
     (unix-socket-close! server)
     (delete-file path)))
 
-(test "unix-socket-wait: #f after its time with nothing ready; #t for a client to accept and for bytes to read"
+(test "unix-socket-wait-input: #f after its time with nothing ready; #t for a client to accept and for bytes to read"
   (let* ([path (in-folder "wait")] [server (unix-listen path)])
-    (check-equal? #f (unix-socket-wait server 0.05))
+    (check-equal? #f (unix-socket-wait-input server 0.05))
     (let ([client (unix-connect path)])
-      (check-equal? #t (unix-socket-wait server #f))
+      (check-equal? #t (unix-socket-wait-input server #f))
       (let ([served (unix-socket-accept server)])
-        (check-equal? #f (unix-socket-wait served 0))
+        (check-equal? #f (unix-socket-wait-input served 0))
         (unix-socket-send client (bytevector 1))
-        (check-equal? #t (unix-socket-wait served 5))
+        (check-equal? #t (unix-socket-wait-input served 5))
         (unix-socket-close! served))
       (unix-socket-close! client))
     (unix-socket-close! server)
     (delete-file path)))
+
+(test "unix-socket-wait-input sees the socket, not a port's buffer: input-port-ready? does"
+  (let-values ([(a b) (unix-socket-pair (unix-socket-type stream))])
+    (unix-socket-send b (string->utf8 "one\ntwo\n"))
+    (let ([in (unix-socket-input-port a (buffer-mode block) text)])
+      (check-equal? "one" (get-line in))
+      (check-equal? #f (unix-socket-wait-input a 0))
+      (check (input-port-ready? in))
+      (check-equal? "two" (get-line in))
+      (close-port in))
+    (unix-socket-close! a)
+    (unix-socket-close! b)))
 
 (test "unix-socket-send writes a whole large bytevector to a stream; unix-socket-receive reads it in pieces"
   (let-values ([(a b) (unix-socket-pair (unix-socket-type stream))])
@@ -348,18 +377,76 @@
     (for-each unix-socket-close! (list client served server))
     (delete-file path)))
 
+(test "unix-socket-wait-output: #f while the peer reads nothing and the buffer is full, #t once it reads"
+  (let-values ([(a b) (unix-socket-pair (unix-socket-type stream))])
+    (check-equal? #t (unix-socket-wait-output a 0))
+    (unix-socket-send-buffer-size-set! a 4096)
+    (let loop ([sent 0])
+      (when (and (< sent 10000000) (unix-socket-wait-output a 0))
+        (unix-socket-send a (make-bytevector 512 1))
+        (loop (+ sent 512))))
+    (check-equal? #f (unix-socket-wait-output a 0.05))
+    (let loop ()
+      (when (unix-socket-wait-input b 0)
+        (unix-socket-receive b 65536)
+        (loop)))
+    (check-equal? #t (unix-socket-wait-output a 1))
+    (unix-socket-close! a)
+    (unix-socket-close! b)))
+
+(define readlink (foreign-procedure "readlink" (string u8* size_t) ssize_t))
+
+(define (this-scheme)
+  (let* ([buffer (make-bytevector 4096)] [n (readlink "/proc/self/exe" buffer 4096)])
+    (utf8->string (bytevector-truncate! buffer n))))
+
+(define (library-path)
+  (fold-right (lambda (entry rest)
+                (string-append (car entry) "::" (cdr entry) (if (string=? rest "") "" ":") rest))
+              "" (library-directories)))
+
+(test "peer credentials name another process that connects: its own process id, and this user"
+  (let* ([path (in-folder "other-process")] [script (in-folder "client.ss")] [server (unix-listen path)])
+    (call-with-output-file script
+      (lambda (p)
+        (write `(import (chezscheme) (unix-socket)) p)
+        (write `(let ([s (unix-connect ,path)])
+                  (unix-socket-send s (string->utf8 (number->string (get-process-id))))
+                  (unix-socket-receive s 1)
+                  (unix-socket-close! s))
+               p)))
+    (let-values ([(from-child to-child pid)
+                  (apply values (process (format "exec ~a -q --libdirs '~a' --script ~a"
+                                           (this-scheme) (library-path) script)))])
+      (let* ([served (unix-socket-accept server)]
+             [said (string->number (utf8->string (unix-socket-receive served 32)))]
+             [credentials (unix-socket-peer-credentials served)])
+        (check-equal? said (unix-credentials-pid credentials))
+        (check-equal? pid (unix-credentials-pid credentials))
+        (check (not (= (get-process-id) (unix-credentials-pid credentials))))
+        (check-equal? (list (getuid) (getgid))
+          (list (unix-credentials-uid credentials) (unix-credentials-gid credentials)))
+        (unix-socket-send served (bytevector 0))
+        (check (eof-object? (unix-socket-receive served 1)))
+        (unix-socket-close! served))
+      (close-port from-child)
+      (close-port to-child))
+    (unix-socket-close! server)
+    (delete-file path)
+    (delete-file script)))
+
 (define pthread-self (foreign-procedure "pthread_self" () unsigned-long))
 (define pthread-kill (foreign-procedure "pthread_kill" (unsigned-long int) int))
 (define sigusr1 10)
 
-(test "a signal reaching a thread in unix-socket-wait with no limit does not end the wait"
+(test "a signal reaching a thread in unix-socket-wait-input or unix-socket-receive does not end the call"
   (register-signal-handler sigusr1 (lambda (signal) (void)))
   (let-values ([(a b) (unix-socket-pair (unix-socket-type stream))])
     (let* ([thread-id #f] [result 'waiting]
            [waiter (fork-thread
                      (lambda ()
                        (set! thread-id (pthread-self))
-                       (set! result (unix-socket-wait a #f))))])
+                       (set! result (unix-socket-wait-input a #f))))])
       (pause)
       (check-equal? 0 (pthread-kill thread-id sigusr1))
       (pause)
@@ -367,7 +454,39 @@
       (unix-socket-send b (bytevector 1))
       (thread-join waiter)
       (check-equal? #t result))
+    (unix-socket-receive a 1)
+    (let* ([thread-id #f] [result 'waiting]
+           [receiver (fork-thread
+                       (lambda ()
+                         (set! thread-id (pthread-self))
+                         (set! result (unix-socket-receive a 10))))])
+      (pause)
+      (check-equal? 0 (pthread-kill thread-id sigusr1))
+      (pause)
+      (check-equal? 'waiting result)
+      (unix-socket-send b (bytevector 2))
+      (thread-join receiver)
+      (check-equal? (bytevector 2) result))
     (unix-socket-close! a)
     (unix-socket-close! b)))
+
+;; Copied from the README, so this file tests the example the README gives.
+(define (stale? path)
+  (guard (c [(and (unix-socket-error? c) (eq? 'econnrefused (unix-socket-error-errno c))) #t])
+    (unix-socket-close! (unix-connect path))
+    #f))
+
+(test "the README's stale-file idiom: a file nobody listens on is stale and replaced; a live one is not"
+  (let* ([path (in-folder "stale-idiom")] [first (unix-listen path)])
+    (check-equal? #f (stale? path))
+    (unix-socket-close! (unix-socket-accept first))
+    (unix-socket-close! first)
+    (check-equal? #t (stale? path))
+    (when (and (file-exists? path) (stale? path)) (delete-file path))
+    (let ([second (unix-listen path)])
+      (check-equal? #f (stale? path))
+      (unix-socket-close! (unix-socket-accept second))
+      (unix-socket-close! second))
+    (delete-file path)))
 
 (delete-directory folder)

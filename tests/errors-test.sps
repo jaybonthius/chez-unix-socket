@@ -61,9 +61,10 @@
   (let-values ([(a b) (unix-socket-pair (unix-socket-type stream))])
     (check-raises assertion-violation? (unix-socket-receive a 0))
     (check-raises assertion-violation? (unix-socket-receive-from a 'ten))
-    (check-raises assertion-violation? (unix-socket-receive-descriptors a -1))
+    (check-raises assertion-violation? (unix-socket-receive-message a -1))
     (check-raises assertion-violation? (unix-socket-send a "text"))
-    (check-raises assertion-violation? (unix-socket-wait a -1))
+    (check-raises assertion-violation? (unix-socket-wait-input a -1))
+    (check-raises assertion-violation? (unix-socket-wait-output a +inf.0))
     (check-raises assertion-violation? (unix-socket-listen! a -1))
     (check-raises assertion-violation? (unix-socket-input-port a 'blocky))
     (check-raises assertion-violation? (unix-socket-output-port a (buffer-mode block) 'utf-8))
@@ -83,7 +84,11 @@
             (lambda (s) (unix-socket-receive s 1))
             unix-socket-accept unix-socket-input-port unix-socket-output-port unix-socket-shutdown!
             unix-socket-address unix-socket-peer-credentials unix-socket-descriptor
-            (lambda (s) (unix-socket-wait s 0))
+            (lambda (s) (unix-socket-wait-input s 0))
+            (lambda (s) (unix-socket-wait-output s 0))
+            (lambda (s) (unix-socket-receive-message s 1))
+            (lambda (s) (unix-socket-send-message s (bytevector 1) '()))
+            unix-socket-send-buffer-size unix-socket-receive-buffer-size unix-socket-pass-credentials?
             (lambda (s) (unix-socket-bind! s (in-folder "x")))))
     (check-raises assertion-violation? (unix-socket-close! 'socket))
     (unix-socket-close! b)))
