@@ -1,6 +1,6 @@
 # chez-unix-socket
 
-Unix-domain sockets for threaded Chez Scheme 10.4.1 on Linux: listen, accept and connect by path or abstract name, read and write through Chez ports, send datagrams, learn who connected or sent, and pass file descriptors. It binds the C library with `foreign-procedure` and needs no C of its own. [DESIGN.md](DESIGN.md) gives each choice and its prior art.
+Unix-domain sockets for threaded Chez Scheme 10.4.1 on Linux: listen, accept and connect by path or abstract name, read and write through Chez ports, send datagrams, learn who connected or sent, and pass file descriptors. It binds the C library with `foreign-procedure` and needs no C of its own.
 
 ```scheme
 (import (chezscheme) (unix-socket))
@@ -91,7 +91,7 @@ Chez cannot interrupt a thread, and closing a socket does not wake a thread bloc
 
 ## Other systems
 
-The library runs on Linux only. macOS and the BSDs have no abstract namespace or `SO_PEERCRED`, hold 104 bytes of path, and differ in constants and flags; DESIGN.md lists what a port would change.
+The library runs on Linux only. macOS and the BSDs have no abstract namespace or `SO_PEERCRED`, hold 104 bytes of path, and differ in constants and flags.
 
 ## Building and testing
 
