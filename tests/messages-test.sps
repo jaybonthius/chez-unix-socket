@@ -186,4 +186,17 @@
     (unix-socket-close! a)
     (unix-socket-close! b)))
 
+(test "peer credentials: a datagram pair answers; a connected datagram socket has none and raises ENOTCONN"
+  (let-values ([(a b) (unix-socket-pair (unix-socket-type datagram))])
+    (let-values ([(pid uid gid) (unix-socket-peer-credentials a)])
+      (check-equal? (get-process-id) pid))
+    (unix-socket-close! a)
+    (unix-socket-close! b))
+  (let ([b (bound-datagram-socket "creds")] [a (make-unix-socket (unix-socket-type datagram))])
+    (unix-socket-connect! a (in-folder "creds"))
+    (check-equal? 'enotconn (errno-raised (unix-socket-peer-credentials a)))
+    (unix-socket-close! a)
+    (unix-socket-close! b)
+    (delete-file (in-folder "creds"))))
+
 (delete-directory folder)

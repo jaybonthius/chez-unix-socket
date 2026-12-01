@@ -348,4 +348,26 @@
     (for-each unix-socket-close! (list client served server))
     (delete-file path)))
 
+(define pthread-self (foreign-procedure "pthread_self" () unsigned-long))
+(define pthread-kill (foreign-procedure "pthread_kill" (unsigned-long int) int))
+(define sigusr1 10)
+
+(test "a signal reaching a thread in unix-socket-wait with no limit does not end the wait"
+  (register-signal-handler sigusr1 (lambda (signal) (void)))
+  (let-values ([(a b) (unix-socket-pair (unix-socket-type stream))])
+    (let* ([thread-id #f] [result 'waiting]
+           [waiter (fork-thread
+                     (lambda ()
+                       (set! thread-id (pthread-self))
+                       (set! result (unix-socket-wait a #f))))])
+      (pause)
+      (check-equal? 0 (pthread-kill thread-id sigusr1))
+      (pause)
+      (check-equal? 'waiting result)
+      (unix-socket-send b (bytevector 1))
+      (thread-join waiter)
+      (check-equal? #t result))
+    (unix-socket-close! a)
+    (unix-socket-close! b)))
+
 (delete-directory folder)
