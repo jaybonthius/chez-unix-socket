@@ -304,4 +304,64 @@
     (unix-socket-close! a)
     (unix-socket-close! b)))
 
+(test "end of file on a stream socket that passes credentials is the end-of-file object, with no credentials"
+  (let-values ([(a b) (unix-socket-pair (unix-socket-type stream))])
+    (unix-socket-pass-credentials-set! b #t)
+    (unix-socket-send a (bytevector 5))
+    (unix-socket-close! a)
+    (let ([m (unix-socket-receive-message b 10)])
+      (check-equal? (bytevector 5) (unix-message-data m))
+      (check-equal? (list (get-process-id) (getuid) (getgid)) (credentials->list (unix-message-credentials m))))
+    (let ([m (unix-socket-receive-message b 10)])
+      (check (eof-object? (unix-message-data m)))
+      (check-equal? #f (unix-message-credentials m)))
+    (unix-socket-close! b)))
+
+(test "a seqpacket socket that passes credentials tells an empty message from end of file"
+  (let-values ([(a b) (unix-socket-pair (unix-socket-type seqpacket))])
+    (unix-socket-pass-credentials-set! b #t)
+    (unix-socket-send a (bytevector))
+    (unix-socket-close! a)
+    (let ([m (unix-socket-receive-message b 10)])
+      (check-equal? (bytevector) (unix-message-data m))
+      (check-equal? (get-process-id) (unix-credentials-pid (unix-message-credentials m))))
+    (let ([m (unix-socket-receive-message b 10)])
+      (check (eof-object? (unix-message-data m)))
+      (check-equal? #f (unix-message-credentials m)))
+    (unix-socket-close! b)))
+
+(define pthread-self (foreign-procedure "pthread_self" () unsigned-long))
+(define pthread-kill (foreign-procedure "pthread_kill" (unsigned-long int) int))
+(define sigusr2 12)
+(define (open-descriptor-count) (length (directory-list "/proc/self/fd")))
+
+;; The README's remedy for the window in which an escaping handler can lose
+;; received descriptors: receive inside the caller's own section.
+(test "a receive inside the caller's with-interrupts-disabled keeps every descriptor when a handler escapes"
+  (register-signal-handler sigusr2 (lambda (signal) (raise 'stop)))
+  (let ([main (pthread-self)] [before (open-descriptor-count)])
+    (do ([round 0 (fx+ round 1)]) ((fx= round 20))
+      (let-values ([(a b) (unix-socket-pair (unix-socket-type stream))])
+        (let* ([file (open-file-output-port (in-folder "kept.txt") (file-options no-fail))]
+               [received #f]
+               [sender (fork-thread
+                         (lambda ()
+                           (sleep (make-time 'time-duration 20000000 0))
+                           (unix-socket-send-message a (bytevector 1) (list (port-file-descriptor file)))
+                           (pthread-kill main sigusr2)))])
+          (check-equal? 'stop
+            (guard (c [(eq? c 'stop) c])
+              (with-interrupts-disabled
+                (set! received (unix-socket-receive-message b 10)))
+              (sleep (make-time 'time-duration 50000000 0))
+              'no-signal))
+          (thread-join sender)
+          (check (unix-message? received))
+          (for-each (lambda (fd) (close-port (open-fd-output-port fd))) (unix-message-descriptors received))
+          (close-port file))
+        (unix-socket-close! a)
+        (unix-socket-close! b)))
+    (delete-file (in-folder "kept.txt"))
+    (check-equal? before (open-descriptor-count))))
+
 (delete-directory folder)
