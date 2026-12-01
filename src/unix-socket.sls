@@ -232,17 +232,18 @@
   ;; call runs. Interrupts stay off from the lock to the unlock, so an
   ;; escaping handler cannot leave a bytevector locked for good.
   (define-syntax with-locked
-    (syntax-rules ()
-      [(_ ([address bv] ...) body1 body2 ...)
-       (with-interrupts-disabled
-         (dynamic-wind
-           (lambda () (lock-object bv) ...)
-           (lambda () (let ([address (object->reference-address bv)] ...) body1 body2 ...))
-           (lambda () (unlock-object bv) ...)))]))
+    (lambda (x)
+      (syntax-case x ()
+        [(_ ([address bv] ...) body1 body2 ...)
+         (for-all identifier? #'(bv ...))
+         #'(with-interrupts-disabled
+             (dynamic-wind
+               (lambda () (lock-object bv) ...)
+               (lambda () (let ([address (object->reference-address bv)] ...) body1 body2 ...))
+               (lambda () (unlock-object bv) ...)))])))
 
   ;; Each attempt is its own section, so between attempts interrupts are on
   ;; and a handler due, such as a keyboard interrupt, runs before the retry.
-  ;; A result of #f or a negative number is a failure.
   (define (call-retrying-interrupted attempt)
     (let retry ()
       (let-values ([(result errno) (attempt)])
@@ -577,8 +578,22 @@
                                          (bytevector-u32-native-ref message (fx+ data 8))))]
                 [else (loop (fx+ at (cmsg-align cmsg-length)) fds credentials)]))))))
 
+  ;; Linux attaches credentials, all zero, to a stream's end of file, so on a
+  ;; stream no byte means the end whatever came with it. A seqpacket end
+  ;; carries nothing, which tells it from an empty message.
+  (define (end-of-message-stream? s n fds credentials)
+    (and (fxzero? n)
+         (case (socket-type s)
+           [(stream) #t]
+           [(seqpacket) (and (null? fds) (not credentials))]
+           [else #f])))
+
   ;; The call and the reading of the descriptors it delivers are one section
-  ;; with interrupts off, so an escaping handler cannot drop them unseen.
+  ;; with interrupts off, so an escaping handler cannot drop them inside the
+  ;; library. A handler that escapes as the section ends can still lose the
+  ;; returned message and its descriptors, as any raw value on its way to a
+  ;; caller; a caller that must not lose them receives inside its own
+  ;; with-interrupts-disabled.
   (define (receive-message-once s bv message)
     (with-interrupts-disabled
       (let-values ([(n errno control-length name-length flags)
@@ -592,15 +607,16 @@
                                 (ftype-ref msghdr (flags) header))))])
         (if (fx< n 0)
             (values #f errno)
-            (let-values ([(fds credentials) (control-messages message control-length)])
+            (let*-values ([(fds credentials) (control-messages message control-length)]
+                          [(end?) (end-of-message-stream? s n fds credentials)])
               (values
                 (make-message
-                  (if (and (null? fds) (not credentials)) (received s bv n) (filled bv n))
+                  (if end? (eof-object) (filled bv n))
                   fds
                   (let ([sa (make-bytevector sockaddr-size)])
                     (bytevector-copy! message (name-offset receive-control-size) sa 0 sockaddr-size)
                     (sockaddr->address sa name-length))
-                  credentials
+                  (and (not end?) credentials)
                   (fxlogtest flags msg-trunc))
                 0))))))
 

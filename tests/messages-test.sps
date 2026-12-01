@@ -340,7 +340,7 @@
 (test "a receive inside the caller's with-interrupts-disabled keeps every descriptor when a handler escapes"
   (register-signal-handler sigusr2 (lambda (signal) (raise 'stop)))
   (let ([main (pthread-self)] [before (open-descriptor-count)])
-    (do ([round 0 (fx+ round 1)]) ((fx= round 20))
+    (do ([i 0 (fx+ i 1)]) ((fx= i 20))
       (let-values ([(a b) (unix-socket-pair (unix-socket-type stream))])
         (let* ([file (open-file-output-port (in-folder "kept.txt") (file-options no-fail))]
                [received #f]
