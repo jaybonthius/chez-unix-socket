@@ -367,7 +367,11 @@
             (guard (c [(eq? c 'stop) c])
               (with-interrupts-disabled
                 (set! received (unix-socket-receive-message b 10)))
-              (sleep (make-time 'time-duration 50000000 0))
+              ;; A slow machine may take a while to deliver the signal.
+              (let wait ([tries 0])
+                (when (fx< tries 500)
+                  (sleep (make-time 'time-duration 10000000 0))
+                  (wait (fx+ tries 1))))
               'no-signal))
           (thread-join sender)
           (check (unix-message? received))

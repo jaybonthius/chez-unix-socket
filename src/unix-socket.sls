@@ -711,11 +711,14 @@
   (define (unix-socket-wait-input s seconds) (wait 'unix-socket-wait-input s seconds pollin))
   (define (unix-socket-wait-output s seconds) (wait 'unix-socket-wait-output s seconds pollout))
 
+  ;; A connection already gone is shut down: macOS refuses to shut down a
+  ;; listener, or a socket whose peer has shut the connection down, with
+  ;; ENOTCONN, where Linux does it.
   (define (shutdown who s how)
     (check-open who s)
     (let-values ([(result errno) (c-shutdown (socket-descriptor s) how)])
       (unless (fx= how shut-wr) (wake-acceptors! s))
-      (when (and (fx< result 0) (not (and (fx= errno enotconn) (listening? s))))
+      (when (and (fx< result 0) (not (fx= errno enotconn)))
         (system-error who errno (list s)))))
 
   (define (unix-socket-shutdown! s) (shutdown 'unix-socket-shutdown! s shut-rdwr))
