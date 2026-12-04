@@ -20,7 +20,7 @@ layout: $(LAYOUT)
 
 $(LAYOUT): src/unix-socket/layout.c
 	@mkdir -p $(dir $@)
-	cc -o $(basename $@) src/unix-socket/layout.c
+	$(CC) -o $(basename $@) src/unix-socket/layout.c
 	$(basename $@) > $@.new && mv $@.new $@
 
 # Phony so that Chez, which tracks what each object was built against,
