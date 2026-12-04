@@ -6,6 +6,10 @@
     (scheme-version) (if (threaded?) "threaded" "non-threaded")))
 
 (define object-root "build/obj")
+
+;; Called directly, compile-library finds an include only through
+;; source-directories, never in the including file's directory.
+(source-directories '("src" "."))
 (define library-roots '("src" "tests/lib"))
 
 (library-directories

@@ -7,6 +7,15 @@
 
 (define (in-folder name) (string-append folder "/" name))
 
+;; A test of what only some systems' Unix sockets have reports itself
+;; skipped on the others.
+(define-syntax test-with
+  (syntax-rules ()
+    [(_ (feature ...) name body ...)
+     (if (for-all unix-socket-supported? (list (unix-socket-feature feature) ...))
+         (test name body ...)
+         (printf "skipped, this system has no ~{~a~^ or ~}: ~a\n" '(feature ...) name))]))
+
 (define text (make-transcoder (utf-8-codec) (eol-style lf)))
 
 (define (text-ports s)
@@ -78,7 +87,7 @@
     (check-equal? 'enotconn (errno-raised (unix-socket-peer-credentials server)))
     (for-each unix-socket-close! (list client served server))
     (delete-file path))
-  (let-values ([(a b) (unix-socket-pair (unix-socket-type seqpacket))])
+  (let-values ([(a b) (unix-socket-pair (unix-socket-type stream))])
     (check-equal? (list (get-process-id) (getuid) (getgid))
       (credentials->list (unix-socket-peer-credentials b)))
     (unix-socket-close! a)
@@ -332,7 +341,7 @@
     (unix-socket-close! s)
     (delete-file path)))
 
-(test "the abstract namespace: a name starting with byte 0 listens and connects with no file, and reads back as that bytevector"
+(test-with (abstract-names) "the abstract namespace: a name starting with byte 0 listens and connects with no file, and reads back as that bytevector"
   (let* ([name (bytevector-append (bytevector 0) (string->utf8 (format "chez-unix-socket-~a" (get-process-id))))]
          [server (unix-listen name)]
          [client (unix-connect name)]
@@ -394,11 +403,7 @@
     (unix-socket-close! a)
     (unix-socket-close! b)))
 
-(define readlink (foreign-procedure "readlink" (string u8* size_t) ssize_t))
-
-(define (this-scheme)
-  (let* ([buffer (make-bytevector 4096)] [n (readlink "/proc/self/exe" buffer 4096)])
-    (utf8->string (bytevector-truncate! buffer n))))
+(define (this-scheme) (getenv "SCHEME"))
 
 (define (library-path)
   (fold-right (lambda (entry rest)
@@ -437,7 +442,8 @@
 
 (define pthread-self (foreign-procedure "pthread_self" () unsigned-long))
 (define pthread-kill (foreign-procedure "pthread_kill" (unsigned-long int) int))
-(define sigusr1 10)
+;; SIGUSR1 is 10 on Linux and 30 on macOS.
+(define sigusr1 (if (memq (machine-type) '(ta6osx tarm64osx)) 30 10))
 
 (test "a signal reaching a thread in unix-socket-wait-input or unix-socket-receive does not end the call"
   (register-signal-handler sigusr1 (lambda (signal) (void)))

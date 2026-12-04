@@ -7,6 +7,15 @@
 
 (define (in-folder name) (string-append folder "/" name))
 
+;; A test of what only some systems' Unix sockets have reports itself
+;; skipped on the others.
+(define-syntax test-with
+  (syntax-rules ()
+    [(_ (feature ...) name body ...)
+     (if (for-all unix-socket-supported? (list (unix-socket-feature feature) ...))
+         (test name body ...)
+         (printf "skipped, this system has no ~{~a~^ or ~}: ~a\n" '(feature ...) name))]))
+
 (define-syntax errno-raised
   (syntax-rules ()
     [(_ e) (guard (c [(unix-socket-error? c) (unix-socket-error-errno c)]) e #f)]))
@@ -73,7 +82,7 @@
     (unix-socket-close! a)
     (unix-socket-close! b)))
 
-(test "seqpacket: a listener accepts connections that keep message boundaries and end with end of file"
+(test-with (seqpacket) "seqpacket: a listener accepts connections that keep message boundaries and end with end of file"
   (let* ([path (in-folder "packets")] [server (make-unix-socket (unix-socket-type seqpacket))])
     (unix-socket-bind! server path)
     (unix-socket-listen! server)
@@ -136,7 +145,7 @@
 
 (test "a socket passed as a descriptor is adopted with descriptor->unix-socket and keeps its type"
   (let-values ([(a b) (unix-socket-pair (unix-socket-type stream))]
-               [(x y) (unix-socket-pair (unix-socket-type seqpacket))])
+               [(x y) (unix-socket-pair (unix-socket-type datagram))])
     (unix-socket-send-message a (bytevector 0) (list (unix-socket-descriptor x)))
     (unix-socket-close! x)
     (let-values ([(data fds) (receive-message b 1)])
@@ -145,9 +154,8 @@
         (unix-socket-send adopted (bytevector 3))
         (check-equal? (bytevector 1 2) (unix-socket-receive y 10))
         (check-equal? (bytevector 3) (unix-socket-receive y 10))
-        (check (string=? "#<unix-socket seqpacket" (substring (format "~a" adopted) 0 23)))
+        (check (string=? "#<unix-socket datagram" (substring (format "~a" adopted) 0 22)))
         (unix-socket-close! adopted)))
-    (check (eof-object? (unix-socket-receive y 10)))
     (for-each unix-socket-close! (list a b y))))
 
 (test "an adopted descriptor becomes close-on-exec, as every descriptor the library makes"
@@ -236,7 +244,7 @@
 (define (credentials->list c)
   (list (unix-credentials-pid c) (unix-credentials-uid c) (unix-credentials-gid c)))
 
-(test "a datagram socket that passes credentials learns each sender's process, user and group"
+(test-with (credentials-passing) "a datagram socket that passes credentials learns each sender's process, user and group"
   (let ([b (bound-datagram-socket "passcred")] [a (make-unix-socket (unix-socket-type datagram))])
     (check-equal? #f (unix-socket-pass-credentials? b))
     (unix-socket-pass-credentials-set! b #t)
@@ -265,7 +273,7 @@
     (unix-socket-close! b)
     (delete-file (in-folder "creds"))))
 
-(test "an empty address binds a datagram socket to an unused abstract name, to which replies come"
+(test-with (abstract-names) "an empty address binds a datagram socket to an unused abstract name, to which replies come"
   (let ([client (make-unix-socket (unix-socket-type datagram))] [server (bound-datagram-socket "replies")])
     (unix-socket-bind! client "")
     (let ([name (unix-socket-address client)])
@@ -287,7 +295,7 @@
     (unix-socket-close! server)
     (delete-file (in-folder "replies"))))
 
-(test "buffer sizes: Linux doubles the size set; a datagram larger than the default send buffer needs a larger one"
+(test "buffer sizes: at least the size set, which Linux doubles; a datagram larger than the default send buffer needs a larger one"
   (let-values ([(a b) (unix-socket-pair (unix-socket-type datagram))])
     (let ([big (make-bytevector 300000 1)])
       (check-equal? 'emsgsize (errno-raised (unix-socket-send a big)))
@@ -298,13 +306,13 @@
       (unix-socket-send a big)
       (check-equal? big (unix-socket-receive b 400000)))
     (unix-socket-send-buffer-size-set! a 8192)
-    (check-equal? 16384 (unix-socket-send-buffer-size a))
+    (check (memv (unix-socket-send-buffer-size a) '(8192 16384)))
     (check-raises assertion-violation? (unix-socket-send-buffer-size-set! a 0))
     (check-raises assertion-violation? (unix-socket-receive-buffer-size-set! a #x40000000))
     (unix-socket-close! a)
     (unix-socket-close! b)))
 
-(test "end of file on a stream socket that passes credentials is the end-of-file object, with no credentials"
+(test-with (credentials-passing) "end of file on a stream socket that passes credentials is the end-of-file object, with no credentials"
   (let-values ([(a b) (unix-socket-pair (unix-socket-type stream))])
     (unix-socket-pass-credentials-set! b #t)
     (unix-socket-send a (bytevector 5))
@@ -317,7 +325,7 @@
       (check-equal? #f (unix-message-credentials m)))
     (unix-socket-close! b)))
 
-(test "a seqpacket socket that passes credentials tells an empty message from end of file"
+(test-with (seqpacket credentials-passing) "a seqpacket socket that passes credentials tells an empty message from end of file"
   (let-values ([(a b) (unix-socket-pair (unix-socket-type seqpacket))])
     (unix-socket-pass-credentials-set! b #t)
     (unix-socket-send a (bytevector))
@@ -332,8 +340,9 @@
 
 (define pthread-self (foreign-procedure "pthread_self" () unsigned-long))
 (define pthread-kill (foreign-procedure "pthread_kill" (unsigned-long int) int))
-(define sigusr2 12)
-(define (open-descriptor-count) (length (directory-list "/proc/self/fd")))
+;; SIGUSR2 is 12 on Linux and 31 on macOS.
+(define sigusr2 (if (memq (machine-type) '(ta6osx tarm64osx)) 31 12))
+(define (open-descriptor-count) (length (directory-list "/dev/fd")))
 
 ;; The README's remedy for the window in which an escaping handler can lose
 ;; received descriptors: receive inside the caller's own section.

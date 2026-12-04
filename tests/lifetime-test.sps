@@ -1,6 +1,6 @@
 (import (chezscheme) (test) (unix-socket))
 
-(define (open-descriptor-count) (length (directory-list "/proc/self/fd")))
+(define (open-descriptor-count) (length (directory-list "/dev/fd")))
 
 ;; Only the main thread runs here, which a full collection requires.
 (define (collect-everything) (collect (collect-maximum-generation)))

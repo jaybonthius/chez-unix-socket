@@ -1,6 +1,6 @@
 # chez-unix-socket
 
-Unix-domain sockets for threaded Chez Scheme 10.4.1 on Linux: listen, accept and connect by path or abstract name, read and write through Chez ports, send datagrams, learn who connected or sent, and pass file descriptors. It binds the C library with `foreign-procedure` and needs no C of its own.
+Unix-domain sockets for threaded Chez Scheme 10.4.1 on Linux and macOS: listen, accept and connect by path or, on Linux, abstract name, read and write through Chez ports, send datagrams, learn who connected or sent, and pass file descriptors. It binds the C library with `foreign-procedure`; a small C program compiled at build time writes the numbers and struct layouts, which differ between systems and machines.
 
 ```scheme
 (import (chezscheme) (unix-socket))
@@ -40,11 +40,11 @@ Unix-domain sockets for threaded Chez Scheme 10.4.1 on Linux: listen, accept and
 
 | Form | What it does |
 |---|---|
-| `(unix-socket-type name)` | `stream`, `datagram` or `seqpacket`, checked when the form is expanded; procedures also take the symbol |
+| `(unix-socket-type name)` | `stream`, `datagram` or `seqpacket` (Linux only), checked when the form is expanded; procedures also take the symbol |
 | `(make-unix-socket type)` | a new socket, not yet bound or connected |
 | `(unix-socket-pair type)` | two sockets connected to each other, as two values |
 | `(unix-socket-bind! s address)` | gives the socket an address: for a path, makes the socket file. The empty address, `""` or `#vu8()`, asks Linux for an unused abstract name, which `unix-socket-address` then reads |
-| `(unix-socket-listen! s)`, `(unix-socket-listen! s backlog)` | accepts connections on a bound `stream` or `seqpacket` socket; the backlog defaults to Linux's limit, `net.core.somaxconn` |
+| `(unix-socket-listen! s)`, `(unix-socket-listen! s backlog)` | accepts connections on a bound `stream` or `seqpacket` socket; the backlog defaults to the system's limit, `net.core.somaxconn` on Linux and `kern.ipc.somaxconn` on macOS |
 | `(unix-socket-accept s)` | waits for a connection and returns a socket for it |
 | `(unix-socket-connect! s address)` | connects to a listening socket, or gives a `datagram` socket its default destination |
 | `(unix-listen address)`, `(unix-listen address backlog)` | a `stream` socket bound to `address` and listening |
@@ -62,12 +62,14 @@ Unix-domain sockets for threaded Chez Scheme 10.4.1 on Linux: listen, accept and
 | `(unix-socket-address s)`, `(unix-socket-peer-address s)` | the socket's own address and its peer's, `#f` when unnamed |
 | `(unix-socket-peer-credentials s)` | the peer's `unix-credentials` from when it connected or the pair was made: `unix-credentials-pid`, `-uid`, `-gid`. Raises `enotconn` on a socket with no peer, such as a listener or a `datagram` socket given a default address |
 | `(unix-socket-send-buffer-size s)`, `(unix-socket-receive-buffer-size s)` and their `-set!` forms | the kernel's buffer sizes in bytes. Linux caps the size asked for at `net.core.wmem_max` (or `rmem_max`), then doubles it. A datagram longer than the send buffer raises `emsgsize` |
-| `(unix-socket-pass-credentials? s)`, `(unix-socket-pass-credentials-set! s boolean)` | whether `unix-socket-receive-message` reports each sender's credentials, as `datagram` servers need, since a datagram has no connection to ask |
+| `(unix-socket-pass-credentials? s)`, `(unix-socket-pass-credentials-set! s boolean)` | whether `unix-socket-receive-message` reports each sender's credentials, as `datagram` servers need, since a datagram has no connection to ask; Linux only |
 | `(unix-socket-descriptor s)` | the socket's descriptor, still the socket's to close |
 | `(descriptor->unix-socket descriptor)` | a socket on an open descriptor, such as one received or inherited; the socket owns it from then on and makes it close-on-exec |
+| `(unix-socket-path-limit)` | the longest path, in bytes, a socket can have: 107 on Linux, 103 on macOS |
+| `(unix-socket-supported? feature)`, `(unix-socket-feature name)` | whether this system has a feature: `seqpacket`, `abstract-names` or `credentials-passing`, each checked when the form is expanded |
 | `unix-socket?`, `unix-message?`, `unix-credentials?`, `unix-socket-error?`, `unix-socket-error-errno` | the predicates, and the name of the error in a `&unix-socket-error` condition |
 
-An address is a string, a file path, or a bytevector of raw path bytes; a bytevector whose first byte is 0 is a name in Linux's abstract namespace, which makes no file. Addresses read back are strings for paths in UTF-8 and bytevectors otherwise. A path holds at most 107 bytes and an abstract name 108.
+An address is a string, a file path, or a bytevector of raw path bytes; a bytevector whose first byte is 0 is a name in Linux's abstract namespace, which makes no file. Addresses read back are strings for paths in UTF-8 and bytevectors otherwise. A path holds at most `(unix-socket-path-limit)` bytes and an abstract name 108.
 
 A failed call raises `&unix-socket-error`, a subtype of `&i/o`, whose errno is the error's lowercase name, such as `econnrefused` or `epipe`. A failure about an address also carries R6RS's file condition naming it: `&i/o-file-does-not-exist`, `&i/o-file-protection`, `&i/o-file-already-exists` (`eaddrinuse`) or `&i/o-filename`. Bad arguments and closed sockets raise `&assertion`.
 
@@ -89,9 +91,9 @@ Chez cannot interrupt a thread, and closing a socket does not wake a thread bloc
 
 `unix-socket-wait-input` sees only the socket, not a port's buffer: a program that reads through a port asks `input-port-ready?` before it waits.
 
-## Other systems
+## Systems
 
-The library runs on Linux only. macOS and the BSDs have no abstract namespace or `SO_PEERCRED`, hold 104 bytes of path, and differ in constants and flags.
+Linux has every feature. macOS has stream and datagram sockets by path, peer credentials and descriptor passing, but no `seqpacket` sockets, abstract names or credentials passed with each message: there `make-unix-socket` and `unix-socket-pair` raise `eprotonosupport` for `seqpacket`, an abstract name or the empty address raises `eprotonosupport`, and the credentials-passing procedures raise `enoprotoopt`. `unix-socket-supported?` answers ahead. The BSDs are not supported.
 
 ## Building and testing
 
@@ -100,4 +102,4 @@ make SCHEME=/path/to/chez-10.4.1/scheme deps build
 make SCHEME=/path/to/chez-10.4.1/scheme test
 ```
 
-The tests need [chez-test](https://github.com/jaybonthius/chez-test), found beside this library or at `TEST_DIR`, and make their sockets in a folder of their own under `TMPDIR`. Programs import `(unix-socket)` with `--libdirs /path/to/chez-unix-socket/src::/path/to/chez-unix-socket/build/obj/src`. `CAP` prefixes every build and test process.
+The build needs a C compiler as `cc`. `(unix-socket)` includes `build/unix-socket/layout.ss`, found beside `src/unix-socket.sls` or in the working folder, so a build that compiles it elsewhere writes the file with `make layout LAYOUT=src/build/unix-socket/layout.ss`. The tests need [chez-test](https://github.com/jaybonthius/chez-test), found beside this library or at `TEST_DIR`, and make their sockets in a folder of their own under `TMPDIR`. Programs import `(unix-socket)` with `--libdirs /path/to/chez-unix-socket/src::/path/to/chez-unix-socket/build/obj/src`. `CAP` prefixes every build and test process.

@@ -34,21 +34,38 @@
   (check (i/o-file-does-not-exist-error? (raised (unix-listen (in-folder "no/such/folder"))))))
 
 (test "addresses too long for the system raise ENAMETOOLONG naming the address, before any call"
-  (let* ([long (in-folder (make-string (- 108 (string-length folder)) #\a))]
+  (let* ([limit (unix-socket-path-limit)]
+         [long (in-folder (make-string (- (+ limit 1) (string-length folder)) #\a))]
          [c (raised (unix-listen long))])
-    (check (> (bytevector-length (string->utf8 long)) 107))
+    (check (memv limit '(103 107)))
+    (check (> (bytevector-length (string->utf8 long)) limit))
     (check (i/o-filename-error? c))
     (check-equal? 'enametoolong (unix-socket-error-errno c))
     (check-equal? long (i/o-error-filename c))
     (check (not (file-exists? long))))
-  (let ([longest (in-folder (make-string (- 107 (string-length folder) 1) #\b))])
-    (check-equal? 107 (bytevector-length (string->utf8 longest)))
+  (let ([longest (in-folder (make-string (- (unix-socket-path-limit) (string-length folder) 1) #\b))])
+    (check-equal? (unix-socket-path-limit) (bytevector-length (string->utf8 longest)))
     (unix-socket-close! (unix-listen longest))
     (delete-file longest))
-  (let ([name (make-bytevector 108 0)])
-    (bytevector-u8-set! name 107 (char->integer #\z))
-    (unix-socket-close! (unix-listen name))
-    (check-equal? 'enametoolong (unix-socket-error-errno (raised (unix-listen (make-bytevector 109 0)))))))
+  (when (unix-socket-supported? (unix-socket-feature abstract-names))
+    (let ([name (make-bytevector 108 0)])
+      (bytevector-u8-set! name 107 (char->integer #\z))
+      (unix-socket-close! (unix-listen name))
+      (check-equal? 'enametoolong (unix-socket-error-errno (raised (unix-listen (make-bytevector 109 0))))))))
+
+(test "a system without the abstract namespace refuses its names, and the empty address, as unsupported"
+  (unless (unix-socket-supported? (unix-socket-feature abstract-names))
+    (check-equal? 'eprotonosupport (unix-socket-error-errno (raised (unix-listen (bytevector 0 1 2)))))
+    (let ([s (make-unix-socket (unix-socket-type datagram))])
+      (check-equal? 'eprotonosupport (unix-socket-error-errno (raised (unix-socket-bind! s ""))))
+      (unix-socket-close! s)))
+  (unless (unix-socket-supported? (unix-socket-feature seqpacket))
+    (check-equal? 'eprotonosupport (unix-socket-error-errno (raised (make-unix-socket (unix-socket-type seqpacket))))))
+  (unless (unix-socket-supported? (unix-socket-feature credentials-passing))
+    (let ([s (make-unix-socket (unix-socket-type datagram))])
+      (check-equal? 'enoprotoopt (unix-socket-error-errno (raised (unix-socket-pass-credentials-set! s #t))))
+      (unix-socket-close! s)))
+  (check-raises assertion-violation? (unix-socket-supported? 'seqpacket-ish)))
 
 (test "a bad address, type, size, backlog or descriptor is an assertion violation naming the procedure"
   (check-raises assertion-violation? (unix-connect ""))
