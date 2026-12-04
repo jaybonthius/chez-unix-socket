@@ -37,9 +37,13 @@
     make-unix-socket-error unix-socket-error?
     (errno unix-socket-error-errno))
 
+;; A listener's wake is a pipe that unix-socket-shutdown! writes to, and
+  ;; that unix-socket-accept waits on with the socket: macOS refuses to shut
+  ;; a listener down, which on Linux returns a thread blocked in accept.
   (define-record-type descriptor-cell
     (sealed #t)
-    (fields descriptor (mutable open?)))
+    (fields descriptor (mutable open?) (mutable wake))
+    (protocol (lambda (new) (lambda (descriptor open?) (new descriptor open? #f)))))
 
   (define-record-type (unix-socket make-socket unix-socket?)
     (sealed #t)
@@ -70,6 +74,8 @@
   (define c-getsockname (foreign-procedure __errno "getsockname" (int u8* u8*) int))
   (define c-getpeername (foreign-procedure __errno "getpeername" (int u8* u8*) int))
   (define c-strerror (foreign-procedure "strerror" (int) string))
+  (define c-pipe (foreign-procedure __errno "pipe" (u8*) int))
+  (define c-write (foreign-procedure "write" (int u8* size_t) ssize_t))
   ;; These can wait, on a peer or on a slow file system, so other threads
   ;; may collect meanwhile; they take only integers and locked bytevectors.
   (define c-bind (foreign-procedure __collect_safe __errno "bind" (int uptr unsigned-32) int))
@@ -173,7 +179,39 @@
   (define (close-cell! cell)
     (when (descriptor-cell-open? cell)
       (descriptor-cell-open?-set! cell #f)
-      (c-close (descriptor-cell-descriptor cell))))
+      (c-close (descriptor-cell-descriptor cell))
+      (let ([wake (descriptor-cell-wake cell)])
+        (when wake
+          (c-close (car wake))
+          (c-close (cdr wake))))))
+
+  (define wake-mutex (make-mutex))
+
+  ;; The pipe is made once, by the first listen or accept, with interrupts
+  ;; off so an escaping handler cannot leak it.
+  (define (cell-wake who cell)
+    (let-values ([(wake errno)
+                  (with-interrupts-disabled
+                    (with-mutex wake-mutex
+                      (if (descriptor-cell-wake cell)
+                          (values (descriptor-cell-wake cell) 0)
+                          (let ([fds (make-bytevector 8)])
+                            (let-values ([(result errno) (c-pipe fds)])
+                              (if (fx< result 0)
+                                  (values #f errno)
+                                  (let ([wake (cons (bytevector-s32-native-ref fds 0) (bytevector-s32-native-ref fds 4))])
+                                    (c-fcntl (car wake) f-setfd fd-cloexec)
+                                    (c-fcntl (cdr wake) f-setfd fd-cloexec)
+                                    (let-values ([(flags errno) (c-fcntl (cdr wake) f-getfl 0)])
+                                      (c-fcntl (cdr wake) f-setfl (fxior flags o-nonblock)))
+                                    (descriptor-cell-wake-set! cell wake)
+                                    (values wake 0))))))))])
+      (unless wake (system-error who errno '()))
+      wake))
+
+  (define (wake-acceptors! s)
+    (let ([wake (descriptor-cell-wake (socket-cell s))])
+      (when wake (c-write (cdr wake) (bytevector 1) 1))))
 
   ;; Taking from a guardian is not atomic, so one thread drains at a time;
   ;; a thread that finds another draining skips it. Interrupts stay off so
@@ -336,7 +374,26 @@
        (unless (and (fixnum? backlog) (fx<= 0 backlog largest-backlog))
          (assertion-violation 'unix-socket-listen! "not a backlog" backlog))
        (let-values ([(result errno) (c-listen (socket-descriptor s) backlog)])
-         (when (fx< result 0) (system-error 'unix-socket-listen! errno (list s))))]))
+         (when (fx< result 0) (system-error 'unix-socket-listen! errno (list s))))
+       (cell-wake 'unix-socket-listen! (socket-cell s))]))
+
+  (define (listening? who s)
+    (fx= 1 (int-option who (socket-descriptor s) so-acceptconn)))
+
+  ;; A socket that is not listening is handed to accept at once, which
+  ;; refuses it.
+  (define (wait-to-accept s)
+    (when (listening? 'unix-socket-accept s)
+      (let ([wake (cell-wake 'unix-socket-accept (socket-cell s))] [fds (make-bytevector 16 0)])
+        (bytevector-s32-native-set! fds 0 (socket-descriptor s))
+        (bytevector-s16-native-set! fds 4 pollin)
+        (bytevector-s32-native-set! fds 8 (car wake))
+        (bytevector-s16-native-set! fds 12 pollin)
+        (let-values ([(n errno) (call-retrying-interrupted
+                                  (lambda () (with-locked ([address fds]) (c-poll address 2 -1))))])
+          (when (fx< n 0) (system-error 'unix-socket-accept errno (list s)))
+          (unless (fxzero? (bytevector-s16-native-ref fds 14))
+            (system-error 'unix-socket-accept einval (list s)))))))
 
   ;; The wait and the socket's registration are one section with interrupts
   ;; off, so an escaping handler cannot drop an accepted descriptor; the
@@ -344,6 +401,7 @@
   (define (unix-socket-accept s)
     (check-open 'unix-socket-accept s)
     (close-dropped-sockets!)
+    (wait-to-accept s)
     (let-values ([(accepted errno)
                   (call-retrying-interrupted
                     (lambda ()
@@ -650,7 +708,9 @@
   (define (shutdown who s how)
     (check-open who s)
     (let-values ([(result errno) (c-shutdown (socket-descriptor s) how)])
-      (when (fx< result 0) (system-error who errno (list s)))))
+      (unless (fx= how shut-wr) (wake-acceptors! s))
+      (when (and (fx< result 0) (not (and (fx= errno enotconn) (listening? who s))))
+        (system-error who errno (list s)))))
 
   (define (unix-socket-shutdown! s) (shutdown 'unix-socket-shutdown! s shut-rdwr))
   (define (unix-socket-shutdown-input! s) (shutdown 'unix-socket-shutdown-input! s shut-rd))

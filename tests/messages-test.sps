@@ -68,7 +68,9 @@
       (check (i/o-file-does-not-exist-error? c))
       (check-equal? (in-folder "nobody") (i/o-error-filename c))
       (check-equal? 'enoent (unix-socket-error-errno c)))
-    (check-equal? 'enotconn (errno-raised (unix-socket-send a (bytevector 1))))
+    ;; Linux says the socket is not connected; macOS that it has no address
+    ;; to send to.
+    (check (memq (errno-raised (unix-socket-send a (bytevector 1))) '(enotconn edestaddrreq)))
     (unix-socket-close! a)))
 
 (test "a datagram pair keeps message boundaries in both directions"

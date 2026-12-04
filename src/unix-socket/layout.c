@@ -492,6 +492,9 @@ int main(void)
     CONSTANT("shut-wr", SHUT_WR);
     CONSTANT("shut-rdwr", SHUT_RDWR);
     CONSTANT("f-setfd", F_SETFD);
+    CONSTANT("f-getfl", F_GETFL);
+    CONSTANT("f-setfl", F_SETFL);
+    CONSTANT("o-nonblock", O_NONBLOCK);
     CONSTANT("fd-cloexec", FD_CLOEXEC);
     CONSTANT("f-dupfd-cloexec", F_DUPFD_CLOEXEC);
     CONSTANT("pollin", POLLIN);
@@ -592,6 +595,7 @@ int main(void)
 #endif
 
     CONSTANT("eintr", EINTR);
+    CONSTANT("einval", EINVAL);
     CONSTANT("eperm", EPERM);
     CONSTANT("enoent", ENOENT);
     CONSTANT("eacces", EACCES);

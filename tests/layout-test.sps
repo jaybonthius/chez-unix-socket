@@ -30,7 +30,7 @@
                  '(4 1 2 13 98 36 107 92 93)
                  '(seqpacket abstract-names credentials-passing))]
         [macos (make-system-layout
-                 '(1 1 2 5 #xffff #x1008 2 #x1001 #x1002 1 #x10 0 1 2 2 1 67 1 4 #f 0 0 #x1022)
+                 '(1 1 2 5 #xffff #x1008 2 #x1001 #x1002 1 #x10 0 1 2 2 1 67 1 4 #f 0 #x80000 #x1022)
                  '(106 2 104 1 1 0)
                  '(16 48 0 8 16 24 32 40 44)
                  '(0 4 4 8 12 4)

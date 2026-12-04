@@ -356,14 +356,19 @@
 
 (define unlink (foreign-procedure "unlink" (u8*) int))
 
-(test "a path given as a bytevector is a path in any encoding, read back as a bytevector when it is not UTF-8"
-  (let* ([path (bytevector-append (string->utf8 (in-folder "raw-")) (bytevector #xff))]
-         [server (unix-listen path)])
-    (check-equal? path (unix-socket-address server))
-    (unix-socket-close! server)
-    (let ([client (guard (c [#t c]) (unix-connect path))])
-      (check-equal? 'econnrefused (errno-of client)))
-    (check-equal? 0 (unlink (bytevector-append path (bytevector 0))))))
+(define raw-path (bytevector-append (string->utf8 (in-folder "raw-")) (bytevector #xff)))
+
+;; APFS, macOS's file system, takes only UTF-8 names.
+(if (eq? 'eilseq (errno-raised (unix-socket-close! (unix-listen raw-path))))
+    (display "skipped, this file system takes only UTF-8 names: a path given as a bytevector\n")
+    (test "a path given as a bytevector is a path in any encoding, read back as a bytevector when it is not UTF-8"
+      (unlink (bytevector-append raw-path (bytevector 0)))
+      (let ([server (unix-listen raw-path)])
+        (check-equal? raw-path (unix-socket-address server))
+        (unix-socket-close! server)
+        (let ([client (guard (c [#t c]) (unix-connect raw-path))])
+          (check-equal? 'econnrefused (errno-of client)))
+        (check-equal? 0 (unlink (bytevector-append raw-path (bytevector 0)))))))
 
 (load-shared-object #f)
 (define fcntl (foreign-procedure (__varargs_after 2) "fcntl" (int int int) int))
