@@ -263,9 +263,12 @@
     (unix-socket-close! b)
     (delete-file (in-folder "passcred"))))
 
-(test "peer credentials: a datagram pair answers; a connected datagram socket has none and raises ENOTCONN"
+(test "peer credentials: a datagram pair answers where the system gives it any, else raises ENOTCONN; a connected datagram socket has none"
   (let-values ([(a b) (unix-socket-pair (unix-socket-type datagram))])
-    (check-equal? (list (get-process-id) (getuid) (getgid)) (credentials->list (unix-socket-peer-credentials a)))
+    ;; macOS gives a datagram socket no peer credentials.
+    (check (member (guard (c [(unix-socket-error? c) (unix-socket-error-errno c)])
+                     (credentials->list (unix-socket-peer-credentials a)))
+                   (list (list (get-process-id) (getuid) (getgid)) 'enotconn)))
     (unix-socket-close! a)
     (unix-socket-close! b))
   (let ([b (bound-datagram-socket "creds")] [a (make-unix-socket (unix-socket-type datagram))])

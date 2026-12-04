@@ -42,8 +42,8 @@
   ;; a listener down, which on Linux returns a thread blocked in accept.
   (define-record-type descriptor-cell
     (sealed #t)
-    (fields descriptor (mutable open?) (mutable wake))
-    (protocol (lambda (new) (lambda (descriptor open?) (new descriptor open? #f)))))
+    (fields descriptor (mutable open?) (mutable wake) (mutable listening?))
+    (protocol (lambda (new) (lambda (descriptor open?) (new descriptor open? #f #f)))))
 
   (define-record-type (unix-socket make-socket unix-socket?)
     (sealed #t)
@@ -375,15 +375,21 @@
          (assertion-violation 'unix-socket-listen! "not a backlog" backlog))
        (let-values ([(result errno) (c-listen (socket-descriptor s) backlog)])
          (when (fx< result 0) (system-error 'unix-socket-listen! errno (list s))))
-       (cell-wake 'unix-socket-listen! (socket-cell s))]))
+       (cell-wake 'unix-socket-listen! (socket-cell s))
+       (descriptor-cell-listening?-set! (socket-cell s) #t)]))
 
-  (define (listening? who s)
-    (fx= 1 (int-option who (socket-descriptor s) so-acceptconn)))
+  ;; macOS answers SO_ACCEPTCONN for no Unix socket, so a socket this
+  ;; library made listen is known by its cell.
+  (define (listening? s)
+    (or (descriptor-cell-listening? (socket-cell s))
+        (let ([value (make-bytevector 4 0)] [value-length (make-length-cell 4)])
+          (let-values ([(result errno) (c-getsockopt (socket-descriptor s) sol-socket so-acceptconn value value-length)])
+            (and (fx= result 0) (fx= 1 (bytevector-s32-native-ref value 0)))))))
 
   ;; A socket that is not listening is handed to accept at once, which
   ;; refuses it.
   (define (wait-to-accept s)
-    (when (listening? 'unix-socket-accept s)
+    (when (listening? s)
       (let ([wake (cell-wake 'unix-socket-accept (socket-cell s))] [fds (make-bytevector 16 0)])
         (bytevector-s32-native-set! fds 0 (socket-descriptor s))
         (bytevector-s16-native-set! fds 4 pollin)
@@ -709,7 +715,7 @@
     (check-open who s)
     (let-values ([(result errno) (c-shutdown (socket-descriptor s) how)])
       (unless (fx= how shut-wr) (wake-acceptors! s))
-      (when (and (fx< result 0) (not (and (fx= errno enotconn) (listening? who s))))
+      (when (and (fx< result 0) (not (and (fx= errno enotconn) (listening? s))))
         (system-error who errno (list s)))))
 
   (define (unix-socket-shutdown! s) (shutdown 'unix-socket-shutdown! s shut-rdwr))
@@ -755,14 +761,19 @@
   ;; Linux answers for a socket with no peer too: a listener gets its own
   ;; credentials from listen, and an unconnected socket or a datagram socket
   ;; given a default address gets user -1, which an unmapped user never
-  ;; reads as (it reads as the overflow id).
+  ;; reads as (it reads as the overflow id). macOS refuses the option, with
+  ;; EINVAL, on a socket that has no peer credentials, such as a datagram
+  ;; socket.
   (define (unix-socket-peer-credentials s)
     (define who 'unix-socket-peer-credentials)
     (check-open who s)
-    (let* ([fd (socket-descriptor s)]
-           [value (get-option who fd peer-credentials-level peer-credentials-option peer-credentials-size)])
-      (when (or (= (bytevector-u32-native-ref value peer-credentials-uid) no-credentials)
-                (fx= 1 (int-option who fd so-acceptconn)))
+    (let ([fd (socket-descriptor s)]
+          [value (make-bytevector peer-credentials-size 0)]
+          [value-length (make-length-cell peer-credentials-size)])
+      (let-values ([(result errno)
+                    (c-getsockopt fd peer-credentials-level peer-credentials-option value value-length)])
+        (when (fx< result 0) (system-error who (if (fx= errno einval) enotconn errno) (list s))))
+      (when (or (= (bytevector-u32-native-ref value peer-credentials-uid) no-credentials) (listening? s))
         (system-error who enotconn (list s)))
       (make-credentials (if peer-credentials-pid
                             (bytevector-s32-native-ref value peer-credentials-pid)
