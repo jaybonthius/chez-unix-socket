@@ -26,7 +26,8 @@
     (call-with-output-file path (lambda (p) (put-string p "x")))
     (let ([c (raised (unix-connect path))])
       (check (i/o-filename-error? c))
-      (check-equal? 'econnrefused (unix-socket-error-errno c)))
+      ;; Linux refuses the connection; macOS says the file is no socket.
+      (check (memq (unix-socket-error-errno c) '(econnrefused enotsock))))
     (check (i/o-file-already-exists-error? (raised (unix-listen path))))
     (delete-file path)))
 

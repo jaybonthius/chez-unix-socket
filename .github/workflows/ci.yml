@@ -25,6 +25,6 @@ jobs:
       - uses: jaybonthius/setup-chez-scheme@v1
       - run: make deps build
         working-directory: chez-unix-socket
-      - run: make test
+      - run: make -k test
         working-directory: chez-unix-socket
         timeout-minutes: 15
